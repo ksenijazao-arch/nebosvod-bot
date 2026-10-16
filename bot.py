@@ -2204,7 +2204,14 @@ async def navaratri_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     moon_sid = ac.sidereal_lon(ac.point_lon(chart["moon"]), chart["birth_jd"])
     nak = ac.nakshatra_of(moon_sid)
     idx = ac.NAKSHATRAS.index(nak["name"])
-    for msg in navaratri.build_personal(nak["name"], idx, datetime.now(timezone.utc).date()):
+    goddess_idx, _ = navaratri.goddess_for_nakshatra(idx)
+    for i, msg in enumerate(navaratri.build_personal(nak["name"], idx, datetime.now(timezone.utc).date())):
+        if i == 1:
+            try:
+                with open(navaratri.image_path(goddess_idx), "rb") as f:
+                    await context.bot.send_photo(chat_id=chat_id, photo=f)
+            except Exception as e:
+                log.warning("navaratri photo failed: %s", e)
         await send_bot(context, chat_id, msg, 1.5)
     kb = InlineKeyboardMarkup([
         [InlineKeyboardButton("💌 Поделиться с близким", callback_data=INVITE_CB)],

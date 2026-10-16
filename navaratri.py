@@ -57,6 +57,8 @@ NIGHT_DATES = {
 }
 DATE_TO_NIGHT = {d: n for n, ds in NIGHT_DATES.items() for d in ds}
 START, END = date(2026, 10, 11), date(2026, 10, 20)
+SLUGS = ["shailaputri", "brahmacharini", "chandraghanta", "kushmanda", "skandamata", "katyayani", "kalaratri", "mahagauri", "siddhidatri"]
+
 PITRI_START, MAHALAYA = date(2026, 9, 27), date(2026, 10, 10)
 FEATURE_UNTIL = date(2026, 10, 21)   # кнопку в меню показываем до этой даты включительно
 
@@ -74,6 +76,11 @@ def goddess_for_nakshatra(nak_index):
     planet = DASHA_ORDER[nak_index % 9]
     idx = next(i for i, g in enumerate(GODDESSES) if g[1] == planet)
     return idx, planet
+
+
+def image_path(idx):
+    import os
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "navaratri_img", SLUGS[idx] + ".jpg")
 
 
 def feature_active(today):
