@@ -103,16 +103,23 @@ ct.FEATURE_PITCH["venus_retro"] = (
 
 ct.FEATURE_PITCH["matrix"] = matrix.PITCH
 
-ct.FEATURE_PITCH["forecast2027"] = (
-    "🔮 Ваш личный прогноз на 2027 год: файл PDF, составленный по вашей дате рождения.\n\n"
-    "Что вы узнаете:\n"
-    "• какой у вас будет год в целом и на что опираться;\n"
-    "• что ждёт в деньгах, отношениях, работе и здоровье;\n"
-    "• какие месяцы будут лёгкими, а какие требовательными;\n"
-    "• удачные дни для важных дел и дни, когда лучше отложить сложное;\n"
-    "• даты, когда стоит перепроверять документы и не начинать больших дел.\n\n"
-    "Всё написано простым языком, без сложных терминов. Файл остаётся у вас навсегда."
-)
+def forecast27_pitch():
+    promo = datetime.now(timezone.utc) <= FORECAST27_PROMO_UNTIL
+    price = (f"💥 Только до конца 16 декабря: {FORECAST27_PROMO_PRICE} ₽ вместо {FORECAST27_FULL_PRICE} ₽.\n"
+             "Потом цена вернётся к обычной." if promo else f"Стоимость: {FORECAST27_FULL_PRICE} ₽.")
+    return (
+        "🔮 Твой личный прогноз на 2027 год\n\n"
+        "Выше только малая часть. В полном файле, около 10 страниц:\n\n"
+        "📅 Все 12 месяцев по порядку: где можно смело начинать, а где лучше переждать\n"
+        "💰 Деньги, отношения, работа и здоровье: по каждой сфере свой вывод и лучшие месяцы\n"
+        "✅ Удачные дни для важных дел и дни, когда лучше отложить сложное, с датами в календаре\n"
+        "⚠️ Даты затмений и ретроградных периодов: когда не подписывать документы и не начинать большое\n"
+        "🧭 Твой жизненный этап и что он даёт именно тебе в этом году\n\n"
+        "Написано простым языком, как разговор о твоей жизни, без сложных терминов. "
+        "Считается по твоей дате рождения, а не по знаку зодиака: у двух людей одного знака файлы разные.\n\n"
+        "Скачаешь один раз, и он остаётся у тебя навсегда. Удобно открыть в начале каждого месяца и свериться.\n\n"
+        + price
+    )
 
 
 def db_connect():
@@ -443,7 +450,7 @@ async def payment_gate(chat_id: int, context: ContextTypes.DEFAULT_TYPE, feature
     pitch_flag = f"pitch_shown_{feature}"
     if not context.user_data.get(pitch_flag):
         context.user_data[pitch_flag] = True
-        await context.bot.send_message(chat_id=chat_id, text=ct.FEATURE_PITCH[feature])
+        await context.bot.send_message(chat_id=chat_id, text=(forecast27_pitch() if feature == "forecast2027" else ct.FEATURE_PITCH[feature]))
 
     email = context.user_data.get("email") or db_get_email(chat_id)
     if not email:
@@ -472,7 +479,9 @@ async def payment_gate(chat_id: int, context: ContextTypes.DEFAULT_TYPE, feature
     ])
     await context.bot.send_message(
         chat_id=chat_id,
-        text=f"Эта часть платная, {amount} ₽. Оплатите по кнопке ниже, а после нажмите «Я оплатил(а)», я проверю и сразу продолжу.",
+        text=(f"Твой личный прогноз на 2027 год: {amount} ₽. Нажми «Оплатить», а потом «Я оплатил(а)», и файл придёт сюда сразу же."
+              if feature == "forecast2027" else
+              f"Эта часть платная, {amount} ₽. Оплатите по кнопке ниже, а после нажмите «Я оплатил(а)», я проверю и сразу продолжу."),
         reply_markup=keyboard,
     )
     return False
