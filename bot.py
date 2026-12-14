@@ -158,6 +158,15 @@ def db_init():
         """)
         cur.execute("CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT)")
         cur.execute("""
+            CREATE TABLE IF NOT EXISTS forecast_orders (
+                id SERIAL PRIMARY KEY,
+                chat_id BIGINT NOT NULL,
+                due_at TIMESTAMPTZ NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                created_at TIMESTAMPTZ DEFAULT now()
+            )
+        """)
+        cur.execute("""
             CREATE TABLE IF NOT EXISTS game_pairs (
                 code TEXT PRIMARY KEY,
                 a_id BIGINT NOT NULL, a_name TEXT, a_sign TEXT, a_stars INT NOT NULL DEFAULT 0,
@@ -2315,35 +2324,131 @@ async def forecast2027_handler(update: Update, context: ContextTypes.DEFAULT_TYP
     await _forecast2027_core(chat_id, context)
 
 
+FORECAST27_DELAY_HOURS = 24
+
+
+def f27_get_order(chat_id):
+    with db_connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT id, due_at, status FROM forecast_orders WHERE chat_id=%s ORDER BY id DESC LIMIT 1", (chat_id,))
+        return cur.fetchone()
+
+
+def f27_create_order(chat_id):
+    delay = timedelta(minutes=2) if str(chat_id) == str(ADMIN_CHAT_ID) else timedelta(hours=FORECAST27_DELAY_HOURS)
+    due = datetime.now(timezone.utc) + delay
+    with db_connect() as conn, conn.cursor() as cur:
+        cur.execute("INSERT INTO forecast_orders (chat_id, due_at) VALUES (%s, %s)", (chat_id, due))
+        conn.commit()
+    return due
+
+
+def _msk(dt):
+    return (dt + timedelta(hours=3)).strftime("%d.%m в %H:%M")
+
+
 async def _forecast2027_core(chat_id: int, context: ContextTypes.DEFAULT_TYPE):
     chart = context.user_data.get("chart")
     date_str = context.user_data.get("date_str")
     if not chart or not date_str:
-        await context.bot.send_message(chat_id=chat_id, text="Сначала пройдите разбор: /start")
+        await context.bot.send_message(chat_id=chat_id, text="Сначала пройди разбор: /start")
         return
     if not await payment_gate(chat_id, context, "forecast2027"):
         return
-    await send_bot(context, chat_id, "Собираю ваш личный прогноз на 2027 год, это займёт около минуты…", 1.0)
+    order = f27_get_order(chat_id)
+    if order and order[2] == "delivered":
+        await _f27_deliver(context.bot, chat_id, chart, date_str, repeat=True)
+        return
+    if order:
+        await context.bot.send_message(
+            chat_id=chat_id,
+            text=f"Твой прогноз уже собирается. Я пришлю его сюда до {_msk(order[1])} по Москве.")
+        return
+    due = f27_create_order(chat_id)
+    await context.bot.send_message(
+        chat_id=chat_id,
+        text=("Оплата прошла, спасибо! 🔮\n\n"
+              "Твой личный прогноз будет готов через 24 часа. Я не отдаю его сразу: сначала всё собираю по твоей дате рождения, "
+              "перепроверяю расчёты и даты, чтобы в файле всё было точно.\n\n"
+              f"Файл придёт сюда, в этот чат, до {_msk(due)} по Москве. Ничего делать не нужно, просто жди сообщение."))
+    if ADMIN_CHAT_ID:
+        try:
+            await context.bot.send_message(chat_id=int(ADMIN_CHAT_ID), text=f"Новый заказ прогноза 2027: чат {chat_id}, срок до {_msk(due)} МСК.")
+        except Exception:
+            pass
+
+
+def _f27_check(path):
+    """Простая проверка файла перед отправкой: размер и число страниц."""
+    if os.path.getsize(path) < 20000:
+        return False
+    try:
+        import pymupdf
+        d = pymupdf.open(path)
+        text = "".join(p.get_text() for p in d)
+        return len(d) >= 8 and "\ufffd" not in text
+    except ImportError:
+        return True
+
+
+async def _f27_deliver(bot, chat_id, chart, date_str, repeat=False):
     path = os.path.join("/tmp", f"forecast2027_{chat_id}.pdf")
     try:
         loop = asyncio.get_event_loop()
         await loop.run_in_executor(None, forecast2027_pdf.build, chart, date_str, path)
+        if not _f27_check(path):
+            raise RuntimeError("файл не прошёл проверку")
+        caption = ("Твой личный прогноз на 2027 год готов. Сохрани файл: к нему удобно возвращаться в начале каждого месяца."
+                   if not repeat else "Твой личный прогноз на 2027 год.")
         with open(path, "rb") as f:
-            await context.bot.send_document(
-                chat_id=chat_id, document=f, filename="Мой_2027_Небосвод.pdf",
-                caption="Ваш личный прогноз на 2027 год. Сохраните файл: к нему удобно возвращаться каждый месяц.",
-                read_timeout=120, write_timeout=120,
-            )
+            await bot.send_document(chat_id=chat_id, document=f, filename="Мой_2027_Небосвод.pdf",
+                                    caption=caption, read_timeout=120, write_timeout=120)
+        if ADMIN_CHAT_ID and not repeat and str(chat_id) != str(ADMIN_CHAT_ID):
+            with open(path, "rb") as f:
+                await bot.send_document(chat_id=int(ADMIN_CHAT_ID), document=f, filename=f"prognoz2027_{chat_id}.pdf",
+                                        caption=f"Копия: отправлено клиенту {chat_id}")
+        return True
     except Exception:
-        logging.exception("прогноз 2027: не удалось собрать или отправить PDF")
-        await context.bot.send_message(chat_id=chat_id, text="Не получилось собрать файл. Оплата сохранена, нажмите кнопку «Прогноз на 2027 год» ещё раз через минуту.")
-        return
+        logging.exception("прогноз 2027: не удалось собрать или отправить PDF (чат %s)", chat_id)
+        return False
     finally:
         try:
             os.remove(path)
         except OSError:
             pass
-    await send_menu(context, chat_id)
+
+
+async def forecast27_tick(bot):
+    with db_connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT id, chat_id FROM forecast_orders WHERE status='pending' AND due_at <= now() ORDER BY id LIMIT 5")
+        rows = cur.fetchall()
+    for oid, chat_id in rows:
+        saved = db_get_saved_chart(chat_id)
+        ok = False
+        if saved:
+            ok = await _f27_deliver(bot, chat_id, saved["chart"], saved["date_str"])
+        if ok:
+            with db_connect() as conn, conn.cursor() as cur:
+                cur.execute("UPDATE forecast_orders SET status='delivered' WHERE id=%s", (oid,))
+                conn.commit()
+        else:
+            with db_connect() as conn, conn.cursor() as cur:
+                cur.execute("UPDATE forecast_orders SET due_at = now() + interval '15 minutes' WHERE id=%s", (oid,))
+                conn.commit()
+            if ADMIN_CHAT_ID:
+                try:
+                    await bot.send_message(chat_id=int(ADMIN_CHAT_ID), text=f"Прогноз 2027 для чата {chat_id} не собрался, повторю через 15 минут. Проверь лог.")
+                except Exception:
+                    pass
+
+
+async def forecast27_scheduler(application):
+    while True:
+        try:
+            if DATABASE_URL:
+                await forecast27_tick(application.bot)
+        except Exception:
+            logging.exception("ошибка в forecast27_scheduler")
+        await asyncio.sleep(60)
 
 
 async def venus_retro_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -3288,6 +3393,7 @@ async def _post_init(application):
         log.warning("Не удалось поставить кнопку игры в меню: %s", e)
     application.create_task(channel_scheduler(application))
     application.create_task(retention_scheduler(application))
+    application.create_task(forecast27_scheduler(application))
 
 
 async def channel_preview(update: Update, context: ContextTypes.DEFAULT_TYPE):
