@@ -50,14 +50,17 @@ import channel_content
 import oracle
 import special_days
 import matrix
+import forecast2027
+import forecast2027_life
+import forecast2027_pdf
 
 DATABASE_URL = os.environ.get("DATABASE_URL")
 BROADCAST_PASSWORD = os.environ.get("BROADCAST_PASSWORD", "")
 YOOKASSA_SHOP_ID = os.environ.get("YOOKASSA_SHOP_ID", "")
 YOOKASSA_SECRET_KEY = os.environ.get("YOOKASSA_SECRET_KEY", "")
 
-FEATURE_PRICE = {"venus_retro": 249, "tomorrow": 100, "compat": 199, "numerology": 99, "money_ritual": 99, "extended_natal": 249, "compat_numerology": 129, "compat_month": 149, "matrix": 149}
-FEATURE_LABEL = {"venus_retro": "персональный разбор ретроградной Венеры", "tomorrow": "«Что ждёт меня завтра» на сутки", "compat": "разбор совместимости", "numerology": "число жизненного пути", "money_ritual": "денежный ритуал по карте", "extended_natal": "расширенный разбор натальной карты", "compat_numerology": "числовая формула пары", "compat_month": "прогноз на месяц для пары", "matrix": "матрица судьбы"}
+FEATURE_PRICE = {"venus_retro": 249, "tomorrow": 100, "compat": 199, "numerology": 99, "money_ritual": 99, "extended_natal": 249, "compat_numerology": 129, "compat_month": 149, "matrix": 149, "forecast2027": 790}
+FEATURE_LABEL = {"venus_retro": "персональный разбор ретроградной Венеры", "tomorrow": "«Что ждёт меня завтра» на сутки", "compat": "разбор совместимости", "numerology": "число жизненного пути", "money_ritual": "денежный ритуал по карте", "extended_natal": "расширенный разбор натальной карты", "compat_numerology": "числовая формула пары", "compat_month": "прогноз на месяц для пары", "matrix": "матрица судьбы", "forecast2027": "личный прогноз на 2027 год (PDF)"}
 
 
 ct.FEATURE_PITCH["venus_retro"] = (
@@ -73,6 +76,17 @@ ct.FEATURE_PITCH["venus_retro"] = (
 
 
 ct.FEATURE_PITCH["matrix"] = matrix.PITCH
+
+ct.FEATURE_PITCH["forecast2027"] = (
+    "🔮 Ваш личный прогноз на 2027 год: файл PDF, составленный по вашей дате рождения.\n\n"
+    "Что вы узнаете:\n"
+    "• какой у вас будет год в целом и на что опираться;\n"
+    "• что ждёт в деньгах, отношениях, работе и здоровье;\n"
+    "• какие месяцы будут лёгкими, а какие требовательными;\n"
+    "• удачные дни для важных дел и дни, когда лучше отложить сложное;\n"
+    "• даты, когда стоит перепроверять документы и не начинать больших дел.\n\n"
+    "Всё написано простым языком, без сложных терминов. Файл остаётся у вас навсегда."
+)
 
 
 def db_connect():
@@ -582,6 +596,8 @@ async def payment_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await _compat_month_core(chat_id, context)
         elif feature == "venus_retro":
             await _venus_retro_core(chat_id, context)
+        elif feature == "forecast2027":
+            await _forecast2027_core(chat_id, context)
     elif status in ("pending", "waiting_for_capture"):
         await context.bot.send_message(
             chat_id=chat_id,
@@ -613,6 +629,7 @@ MONEY_RITUAL_CB = "money_ritual"
 SKIP_PARTNER_TIME_CB = "skip_ptime"
 SKIP_PARTNER_CITY_CB = "skip_pcity"
 FORECAST_CB = "forecast"
+FORECAST27_CB = "forecast2027"
 RESTART_CB = "restart"
 SPHERE_CB_PREFIX = "sphere:"
 UNLIVED_CB = "unlived"
@@ -666,14 +683,15 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     chat_id = update.effective_chat.id
     source = context.args[0][:60] if context.args else None
     is_new = db_remember_user(chat_id, source)
+    try:
+        u = update.effective_user
+        log.info("START chat=%s new=%s source=%s user=%s @%s", chat_id, is_new, source,
+                 u.id if u else "-", (u.username if u else None) or "-")
+    except Exception:
+        pass
     if is_new and source and source.startswith(REFERRAL_PREFIX) and source[len(REFERRAL_PREFIX):].isdigit():
         db_add_referral(chat_id, int(source[len(REFERRAL_PREFIX):]))
-    promo_venus = bool(source and source.startswith("venera"))
-    if promo_venus:
-        try:
-            db_grant_promo(chat_id, "venus_retro", "2026-11-16")
-        except Exception as e:
-            log.warning("promo grant failed: %s", e)
+    promo_venus = False  # акция «Венера» закончилась вместе с ретроградом 14.11.2026
 
     if source == "pair_compat":
         if context.user_data.get("chart"):
@@ -736,10 +754,11 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
         )
     await send_bot(
         context, chat_id,
-        "Для начала один короткий вопрос, он важен для того, как будет звучать весь ваш разбор дальше.",
-        0.6, reply_markup=gender_keyboard(),
+        "Пришлите дату рождения — сразу покажу вашу накшатру и объясню, что она значит. Бесплатно, минута.\n\n"
+        "Формат: ДД.ММ.ГГГГ, например 20.08.1993.",
+        0.6,
     )
-    return ASK_GENDER
+    return ASK_DATE
 
 
 async def got_gender(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -773,10 +792,28 @@ async def got_date(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     context.user_data["date_str"] = f"{year:04d}-{month:02d}-{day:02d}"
     chat_id = update.effective_chat.id
 
+    # Бесплатная польза сразу по дате: накшатра без времени и города.
+    try:
+        ch0 = ac.compute_chart(context.user_data["date_str"], "", "")
+        if not ch0:
+            raise ValueError("chart is None")
+        moon0 = ac.sidereal_lon(ac.point_lon(ch0["moon"]), ch0["birth_jd"])
+        nak0 = ac.nakshatra_of(moon0)
+        nak_text = ct.NAKSHATRA_TEXTS.get(nak0["name"], "") or f"Ваша накшатра — {nak0['name']}."
+        await send_bot(
+            context, chat_id,
+            f"{nak_text}\n\n"
+            "Это только Луна, одна из 27 лунных стоянок. Полный разбор — Солнце, асцендент "
+            "и ещё шесть точек карты — соберу за минуту.",
+            1.0,
+        )
+    except Exception as e:
+        log.warning("teaser failed: %s", e)
+
     keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("Не знаю точно", callback_data=SKIP_TIME_CB)]])
     await send_bot(
         context, chat_id,
-        "Хорошо. А время рождения знаете? Чем точнее время, тем точнее выйдет асцендент.\n\n"
+        "А время рождения знаете? Чем точнее время, тем точнее выйдет асцендент.\n\n"
         "Пришлите время в формате ЧЧ:ММ или ЧЧ.ММ (например 14:15 или 14.15), или нажмите кнопку ниже, если не знаете.",
         0.8, reply_markup=keyboard,
     )
@@ -1617,6 +1654,7 @@ async def category_now(update: Update, context: ContextTypes.DEFAULT_TYPE):
         buttons.append((f"💗 Ваша ретроградная Венера, {FEATURE_PRICE['venus_retro']} ₽", VENUS_RETRO_CB))
     if navaratri.feature_active(today):
         buttons.append(("🪔 Ваша Богиня Наваратри", NAVARATRI_CB))
+    buttons.append((f"🔮 Прогноз на 2027 год (PDF), {FEATURE_PRICE['forecast2027']} ₽", FORECAST27_CB))
     buttons.append(("🔭 Важные даты на два года", FORECAST_CB))
     await context.bot.send_message(
         chat_id=query.message.chat_id,
@@ -2222,6 +2260,54 @@ async def navaratri_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         text="Если хочется, чтобы близкий человек тоже узнал свою Богиню, отправьте ему ссылку на бот.",
         reply_markup=kb,
     )
+
+
+async def forecast2027_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    chat_id = query.message.chat_id
+    chart = context.user_data.get("chart")
+    if not chart or not context.user_data.get("date_str"):
+        await context.bot.send_message(chat_id=chat_id, text="Сначала пройдите разбор: /start")
+        return
+    if not db_has_access(chat_id, "forecast2027"):
+        try:
+            await send_bot(context, chat_id, "Смотрю, как 2027 год ложится на вашу карту…", 1.0)
+            await send_bot(context, chat_id, forecast2027_life.teaser_text(chart, context.user_data["date_str"]), 1.6)
+        except Exception:
+            logging.exception("прогноз 2027: не удалось собрать тизер")
+    await _forecast2027_core(chat_id, context)
+
+
+async def _forecast2027_core(chat_id: int, context: ContextTypes.DEFAULT_TYPE):
+    chart = context.user_data.get("chart")
+    date_str = context.user_data.get("date_str")
+    if not chart or not date_str:
+        await context.bot.send_message(chat_id=chat_id, text="Сначала пройдите разбор: /start")
+        return
+    if not await payment_gate(chat_id, context, "forecast2027"):
+        return
+    await send_bot(context, chat_id, "Собираю ваш личный прогноз на 2027 год, это займёт около минуты…", 1.0)
+    path = os.path.join("/tmp", f"forecast2027_{chat_id}.pdf")
+    try:
+        loop = asyncio.get_event_loop()
+        await loop.run_in_executor(None, forecast2027_pdf.build, chart, date_str, path)
+        with open(path, "rb") as f:
+            await context.bot.send_document(
+                chat_id=chat_id, document=f, filename="Мой_2027_Небосвод.pdf",
+                caption="Ваш личный прогноз на 2027 год. Сохраните файл: к нему удобно возвращаться каждый месяц.",
+                read_timeout=120, write_timeout=120,
+            )
+    except Exception:
+        logging.exception("прогноз 2027: не удалось собрать или отправить PDF")
+        await context.bot.send_message(chat_id=chat_id, text="Не получилось собрать файл. Оплата сохранена, нажмите кнопку «Прогноз на 2027 год» ещё раз через минуту.")
+        return
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+    await send_menu(context, chat_id)
 
 
 async def venus_retro_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -3055,7 +3141,6 @@ def special_keyboard(kinds):
         "navaratri": ("🪔 Моя Богиня Наваратри", NAVARATRI_CB),
         "forecast": ("🔭 Мои важные даты", FORECAST_CB),
         "oracle": ("✨ Задать вопрос", ORACLE_CB),
-        "venus": ("💗 Моя ретроградная Венера", VENUS_RETRO_CB),
     }
     rows = []
     for k in kinds:
@@ -3293,7 +3378,7 @@ def main():
     application.add_handler(CallbackQueryHandler(money_ritual, pattern=f"^{MONEY_RITUAL_CB}$"))
     application.add_handler(CallbackQueryHandler(tomorrow_western, pattern=f"^{TOMORROW_WESTERN_CB}$"))
     application.add_handler(CallbackQueryHandler(tomorrow_choghadiya, pattern=f"^{TOMORROW_CHOGHADIYA_CB}$"))
-    application.add_handler(CallbackQueryHandler(payment_confirm, pattern="^paycheck:(numerology|matrix|tomorrow|money_ritual|extended_natal|compat_numerology|compat_month|venus_retro)$"))
+    application.add_handler(CallbackQueryHandler(payment_confirm, pattern="^paycheck:(numerology|matrix|tomorrow|money_ritual|extended_natal|compat_numerology|compat_month|venus_retro|forecast2027)$"))
     application.add_handler(CallbackQueryHandler(compat_numerology, pattern=f"^{COMPAT_NUMEROLOGY_CB}$"))
     application.add_handler(CallbackQueryHandler(compat_month, pattern=f"^{COMPAT_MONTH_CB}$"))
     application.add_handler(CallbackQueryHandler(share_story, pattern=f"^{SHARE_STORY_CB}$"))
@@ -3302,6 +3387,7 @@ def main():
     application.add_handler(CallbackQueryHandler(sign_check_b, pattern="^sc_b:"))
     application.add_handler(CallbackQueryHandler(invite_friend, pattern=f"^{INVITE_CB}$"))
     application.add_handler(CallbackQueryHandler(matrix_start, pattern=f"^{MATRIX_CB}$"))
+    application.add_handler(CallbackQueryHandler(forecast2027_handler, pattern=f"^{FORECAST27_CB}$"))
     application.add_handler(CallbackQueryHandler(oracle_intro, pattern=f"^{ORACLE_CB}$"))
     application.add_handler(CallbackQueryHandler(oracle_answer, pattern=f"^{ORACLE_GET_CB}$"))
     application.add_handler(CallbackQueryHandler(venus_retro_handler, pattern=f"^{VENUS_RETRO_CB}$"))
