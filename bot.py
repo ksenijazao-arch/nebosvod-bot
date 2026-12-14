@@ -59,7 +59,33 @@ BROADCAST_PASSWORD = os.environ.get("BROADCAST_PASSWORD", "")
 YOOKASSA_SHOP_ID = os.environ.get("YOOKASSA_SHOP_ID", "")
 YOOKASSA_SECRET_KEY = os.environ.get("YOOKASSA_SECRET_KEY", "")
 
-FEATURE_PRICE = {"venus_retro": 249, "tomorrow": 100, "compat": 199, "numerology": 99, "money_ritual": 99, "extended_natal": 249, "compat_numerology": 129, "compat_month": 149, "matrix": 149, "forecast2027": 790}
+_BASE_PRICE = {"venus_retro": 249, "tomorrow": 100, "compat": 199, "numerology": 99, "money_ritual": 99, "extended_natal": 249, "compat_numerology": 129, "compat_month": 149, "matrix": 149}
+# Акция на личный прогноз 2027: 500 ₽ до конца 16 декабря 2026 (по Москве), потом 790 ₽
+FORECAST27_PROMO_UNTIL = datetime(2026, 12, 16, 20, 59, tzinfo=timezone.utc)
+FORECAST27_FULL_PRICE = 790
+FORECAST27_PROMO_PRICE = 500
+
+
+class _PriceDict(dict):
+    def __getitem__(self, k):
+        if k == "forecast2027":
+            return FORECAST27_PROMO_PRICE if datetime.now(timezone.utc) <= FORECAST27_PROMO_UNTIL else FORECAST27_FULL_PRICE
+        return super().__getitem__(k)
+
+    def get(self, k, default=None):
+        try:
+            return self[k]
+        except KeyError:
+            return default
+
+
+def forecast27_label():
+    if datetime.now(timezone.utc) <= FORECAST27_PROMO_UNTIL:
+        return f"{FORECAST27_PROMO_PRICE} ₽ вместо {FORECAST27_FULL_PRICE}, до 16 декабря"
+    return f"{FORECAST27_FULL_PRICE} ₽"
+
+
+FEATURE_PRICE = _PriceDict(_BASE_PRICE)
 FEATURE_LABEL = {"venus_retro": "персональный разбор ретроградной Венеры", "tomorrow": "«Что ждёт меня завтра» на сутки", "compat": "разбор совместимости", "numerology": "число жизненного пути", "money_ritual": "денежный ритуал по карте", "extended_natal": "расширенный разбор натальной карты", "compat_numerology": "числовая формула пары", "compat_month": "прогноз на месяц для пары", "matrix": "матрица судьбы", "forecast2027": "личный прогноз на 2027 год (PDF)"}
 
 
@@ -1630,7 +1656,7 @@ def _venus_retro_active():
 def main_menu_keyboard():
     """Главное меню: шесть кнопок по вопросам, с которыми приходит человек."""
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton(f"🔮 Твой личный прогноз на 2027 год, {FEATURE_PRICE['forecast2027']} ₽", callback_data=FORECAST27_CB)],
+        [InlineKeyboardButton(f"🔮 Твой личный прогноз на 2027 год, {forecast27_label()}", callback_data=FORECAST27_CB)],
         [InlineKeyboardButton("🌌 ИГРА. Побудь наедине со звёздами", web_app=WebAppInfo(url=GAME_URL))],
         [InlineKeyboardButton("🌙 Сейчас на небе  ›", callback_data=CATEGORY_NOW_CB)],
         [InlineKeyboardButton("❤️ Любовь  ›", callback_data=CATEGORY_LOVE_CB)],
@@ -1655,7 +1681,7 @@ async def category_now(update: Update, context: ContextTypes.DEFAULT_TYPE):
         buttons.append((f"💗 Ваша ретроградная Венера, {FEATURE_PRICE['venus_retro']} ₽", VENUS_RETRO_CB))
     if navaratri.feature_active(today):
         buttons.append(("🪔 Ваша Богиня Наваратри", NAVARATRI_CB))
-    buttons.append((f"🔮 Твой личный прогноз на 2027 год, {FEATURE_PRICE['forecast2027']} ₽", FORECAST27_CB))
+    buttons.append((f"🔮 Твой личный прогноз на 2027 год, {forecast27_label()}", FORECAST27_CB))
     buttons.append(("🔭 Важные даты на два года", FORECAST_CB))
     await context.bot.send_message(
         chat_id=query.message.chat_id,
