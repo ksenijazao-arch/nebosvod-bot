@@ -1630,6 +1630,7 @@ def _venus_retro_active():
 def main_menu_keyboard():
     """Главное меню: шесть кнопок по вопросам, с которыми приходит человек."""
     return InlineKeyboardMarkup([
+        [InlineKeyboardButton(f"🔮 Прогноз на 2027 год (PDF), {FEATURE_PRICE['forecast2027']} ₽", callback_data=FORECAST27_CB)],
         [InlineKeyboardButton("🌌 ИГРА. Побудь наедине со звёздами", web_app=WebAppInfo(url=GAME_URL))],
         [InlineKeyboardButton("🌙 Сейчас на небе  ›", callback_data=CATEGORY_NOW_CB)],
         [InlineKeyboardButton("❤️ Любовь  ›", callback_data=CATEGORY_LOVE_CB)],
